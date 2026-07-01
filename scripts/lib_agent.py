@@ -1192,6 +1192,28 @@ def call_judge_api(
 
     Returns {"status": str, "text": str, "error"?: str}.
     """
+    # Configurable override (off by default): when PINCHBENCH_JUDGE_BASE_URL is set,
+    # route ANY judge model through the shared OpenAI-compatible transport pointed at
+    # that endpoint. Lets callers reach a gateway (e.g. newapi serving claude-haiku)
+    # instead of the hardcoded openrouter/openai/anthropic endpoints, without editing
+    # the model-prefix contract. Only redirects the HTTP endpoint; judge semantics are
+    # unchanged.
+    override_base = os.environ.get("PINCHBENCH_JUDGE_BASE_URL")
+    if override_base:
+        base = override_base.rstrip("/")
+        if base.endswith("/chat/completions"):
+            endpoint = base
+        elif base.endswith("/v1"):
+            endpoint = base + "/chat/completions"
+        else:
+            endpoint = base + "/v1/chat/completions"
+        api_key = os.environ.get("PINCHBENCH_JUDGE_API_KEY") or os.environ.get("OPENAI_API_KEY", "")
+        api_model = model
+        for pfx in ("openrouter/", "kilo/", "anthropic/", "openai/"):
+            if api_model.startswith(pfx):
+                api_model = api_model[len(pfx):]
+                break
+        return _judge_via_openai_compat(prompt, api_model, endpoint, api_key, timeout_seconds)
     if model == "claude" or model.startswith("claude:"):
         return _judge_via_claude_cli(prompt, model, timeout_seconds)
     if model.startswith("kilo/"):
@@ -1220,7 +1242,9 @@ def _judge_via_openai_compat(
             {"role": "user", "content": prompt},
         ],
         "temperature": 0.0,
-        "max_completion_tokens": 2048,
+        "max_completion_tokens": int(
+            os.environ.get("PINCHBENCH_JUDGE_MAX_COMPLETION_TOKENS", "2048")
+        ),
     }).encode("utf-8")
 
     headers = {
